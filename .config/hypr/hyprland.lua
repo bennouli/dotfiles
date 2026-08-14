@@ -26,7 +26,7 @@ hl.config({
 -- Set programs that you use
 local terminal = "ghostty"
 local fileManager = "nautilus"
-local menu = "rofi -show run -no-lazy-grab"
+local menu = "rofi -show drun -show-icons -theme current"
 
 -----------------
 --- AUTOSTART ---
@@ -38,7 +38,7 @@ local menu = "rofi -show run -no-lazy-grab"
 -- exec-once = terminal
 -- exec-once = nm-applet &
 hl.on("hyprland.start", function()
-	hl.exec_cmd("waybar & hyprpaper & dunst & hyprpolkitagent & kanshi & hyprland-per-window-layout")
+	hl.exec_cmd("hypridle & waybar & hyprpaper & dunst & hyprpolkitagent & kanshi & hyprland-per-window-layout")
 	hl.exec_cmd("dbus-update-activation-environment --systemd WAYLAND_DISPLAY XDG_CURRENT_DESKTOP")
 	hl.exec_cmd("systemctl --user import-environment WAYLAND_DISPLAY XDG_CURRENT_DESKTOP")
 	hl.exec_cmd("1password --silent")
@@ -99,7 +99,7 @@ hl.config({
 	},
 	-- https://wiki.hypr.land/Configuring/Variables/#decoration
 	decoration = {
-		rounding = 8,
+		rounding = 12,
 		rounding_power = 2,
 
 		-- Change transparency of focused and unfocused windows
@@ -166,7 +166,7 @@ hl.animation({ leaf = "zoomFactor", enabled = true, speed = 7, bezier = "quick" 
 
 -- Float and pin tray-style apps (pavucontrol, 1Password, blueman, easyeffects) as widgets
 hl.window_rule({
-	name = "open-as-widget",
+	name = "open-as-pinned-widget",
 	match = {
 		class = "org.pulseaudio.pavucontrol|1password|blueman-manager|org.kde.easyeffects|Emulator",
 	},
@@ -176,11 +176,12 @@ hl.window_rule({
 hl.window_rule({
 	name = "open-as-widget",
 	match = {
-		class = "Emulator|org.gnome.Nautilus",
+		class = "Emulator|org.gnome.Nautilus|1password|io.github.Qalculate.qalculate-qt|XReader",
 	},
 	float = true,
 	pin = false,
 })
+
 -- Ref https://wiki.hypr.land/Configuring/Basics/Workspace-Rules/
 -- "Smart gaps" / "No gaps when only"
 -- uncomment all if you wish to use that.
@@ -198,6 +199,7 @@ hl.window_rule({
 --     border_size = 0,
 --     rounding    = 0,
 -- })
+hl.workspace_rule({ workspace = "2", layout = "scrolling", layout_opts = { direction = "bottom" } })
 
 -- See https://wiki.hypr.land/Configuring/Layouts/Dwindle-Layout/ for more
 hl.config({
@@ -217,6 +219,7 @@ hl.config({
 hl.config({
 	scrolling = {
 		fullscreen_on_one_column = true,
+		direction = "bottom",
 	},
 })
 
@@ -279,16 +282,13 @@ hl.device({
 -- See https://wiki.hypr.land/Configuring/Keywords/
 local mainMod = "SUPER" -- Sets "Windows" key as main modifier
 hl.bind("SHIFT + CTRL + 4", hl.dsp.exec_cmd('grim -g "$(slurp)" - | swappy -f -'))
-hl.bind("SUPER + SHIFT + CTRL + 4", hl.dsp.exec_cmd('grim -g "$(slurp -d)" - | wl-copy'))
+hl.bind(mainMod .. " + SHIFT + CTRL + 4", hl.dsp.exec_cmd('grim -g "$(slurp -d)" - | wl-copy'))
 
 -- Example binds, see https://wiki.hypr.land/Configuring/Binds/ for more
 hl.bind(mainMod .. " + Q", hl.dsp.exec_cmd(terminal))
 local closeWindowBind = hl.bind(mainMod .. " + C", hl.dsp.window.close())
 -- closeWindowBind:set_enabled(false)
-hl.bind(
-	mainMod .. " + M",
-	hl.dsp.exec_cmd("command -v hyprshutdown >/dev/null 2>&1 && hyprshutdown || hyprctl dispatch 'hl.dsp.exit()'")
-)
+hl.bind(mainMod .. " + L", hl.dsp.exec_cmd("hyprlock"))
 hl.bind(mainMod .. " + E", hl.dsp.exec_cmd(fileManager))
 hl.bind(mainMod .. " + V", hl.dsp.window.float({ action = "toggle" }))
 hl.bind(mainMod .. " + SPACE", hl.dsp.exec_cmd(menu))
@@ -300,7 +300,8 @@ hl.bind(mainMod .. " + right", hl.dsp.window.move({ direction = "right", group_a
 hl.bind(mainMod .. " + left", hl.dsp.window.move({ direction = "left", group_aware = true }))
 hl.bind(mainMod .. " + up", hl.dsp.window.move({ direction = "up", group_aware = true }))
 hl.bind(mainMod .. " + down", hl.dsp.window.move({ direction = "down", group_aware = true }))
-hl.bind("CTRL + return", hl.dsp.window.fullscreen_state({ internal = 1, client = 0, action = "toggle" }))
+-- hl.bind(mainMod .. " + return", hl.dsp.window.fullscreen_state({ internal = 1, client = 0, action = "toggle" }))
+
 -- hl.bind("CTRL + return", function()
 --   hl.monitor()
 -- 	hl.dsp.window.move({ x = 0, y = 0 })
@@ -347,6 +348,9 @@ hl.bind("XF86AudioNext", hl.dsp.exec_cmd("playerctl next"), { locked = true })
 
 -- switch input language
 hl.bind("SUPER + SHIFT_L", hl.dsp.exec_cmd("hyprctl switchxkblayout all next"))
+
+-- scrolling layout binds
+hl.bind(mainMod .. " + return", hl.dsp.window.fullscreen_state({ internal = 1, client = 0, action = "toggle" }))
 
 ------------------------------
 --- WINDOWS AND WORKSPACES ---

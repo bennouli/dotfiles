@@ -14,7 +14,6 @@
         "custom/media"
     ],
     "modules-center": [
-	"custom/hyprwhspr"
     ],
     "modules-right": [
         "pulseaudio",
@@ -155,7 +154,7 @@
     "network": {
         // "interface": "wlp2*", // (Optional) To force the use of this interface
         "format-wifi": "{essid} ({signalStrength}%)  ",
-        "format-ethernet": "{ipaddr}/{cidr} ",
+        "format-ethernet": "{ipaddr}/{cidr}",
         "tooltip-format": "{ifname} via {gwaddr} ",
         "format-linked": "{ifname} (No IP) ",
         "format-disconnected": "Disconnected ⚠",
@@ -224,14 +223,4 @@
 	"on-click": "~/.local/bin/toggle-gtk-theme.sh",
 	"tooltip": false
     },
-    "custom/hyprwhspr": {
-        "exec": "/usr/lib/hyprwhspr/config/hyprland/hyprwhspr-tray.sh status",
-        "interval": 2,
-        "return-type": "json",
-        "exec-on-event": true,
-        "format": "{}",
-        "on-click": "/usr/lib/hyprwhspr/config/hyprland/hyprwhspr-tray.sh toggle",
-        "on-click-right": "/usr/lib/hyprwhspr/config/hyprland/hyprwhspr-tray.sh restart",
-        "tooltip": true
-    }
 }

@@ -1,0 +1,13 @@
+#!/bin/sh
+# Copy quickshell + Hyprland logs out of /run/user (tmpfs) so they survive a reboot.
+dest="$HOME/.local/state/session-logs/$(date +%F_%H-%M-%S)"
+mkdir -p "$dest"
+for d in "$XDG_RUNTIME_DIR"/quickshell/by-id/*/; do
+    [ -f "$d/log.log" ] && cp "$d/log.log" "$dest/quickshell-$(basename "$d").log"
+done
+for d in "$XDG_RUNTIME_DIR"/hypr/*/; do
+    [ -f "$d/hyprland.log" ] && cp "$d/hyprland.log" "$dest/hyprland-$(basename "$d" | cut -c1-12).log"
+done
+journalctl --user -b --no-pager -n 2000 > "$dest/user-journal.log" 2>/dev/null
+# keep the 10 most recent archives
+ls -1dt "$HOME"/.local/state/session-logs/*/ | tail -n +11 | xargs -r rm -rf

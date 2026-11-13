@@ -1,0 +1,11 @@
+[Unit]
+Description=Archive quickshell/Hyprland logs from tmpfs on session stop
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/bin/true
+ExecStop=%h/.local/bin/archive-session-logs
+
+[Install]
+WantedBy=default.target

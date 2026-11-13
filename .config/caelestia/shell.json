@@ -1,0 +1,61 @@
+{
+  "background": {
+    "wallpaperEnabled": true
+  },
+  "bar": {
+    "persistence": false,
+    "activeWindow": {
+      "showOnHover": false
+    }
+  },
+  "border": {
+    "rounding": 0,
+    "thickness": 0
+  },
+  "dashboard": {
+    "showOnHover": false
+  },
+  "general": {
+    "idle": {
+      "timeouts": [
+        {
+          "idleAction": "lock",
+          "timeout": 600
+        },
+        {
+          "idleAction": "dpms off",
+          "returnAction": "dpms on",
+          "timeout": 630
+        },
+        {
+          "idleAction": ["/home/benno/.config/caelestia/idle-sleep.sh"],
+          "timeout": 660
+        }
+      ]
+    },
+    "logo": ""
+  },
+  "launcher": {
+    "useFuzzy": {
+      "actions": true,
+      "apps": true,
+      "schemes": true,
+      "variants": true,
+      "wallpapers": true
+    }
+  },
+  "services": {
+    "audioIncrement": 0.05,
+    "defaultPlayer": "Brave",
+    "gpuType": "Nvidia",
+    "smartScheme": false,
+    "useFahrenheit": false,
+    "useFahrenheitPerformance": false,
+    "useTwelveHourClock": false
+  },
+  "utilities": {
+    "toasts": {
+      "kbLayoutChanged": false
+    }
+  }
+}

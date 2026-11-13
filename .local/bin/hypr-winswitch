@@ -1,0 +1,243 @@
+#!/usr/bin/env python3
+"""Windows-style window switching for Hyprland.
+
+Keeps a most-recently-used list of windows from Hyprland's event socket.
+Commands arrive on a FIFO ($XDG_RUNTIME_DIR/hypr-winswitch.fifo):
+
+  next    focus the next less-recently-used window on the current workspace
+          (starts a switch session on the first press)
+  prev    walk back towards more recently used windows
+  commit  end the session: the window you stopped on becomes most recent,
+          windows passed over keep their old position (bind to modifier release)
+  reseed  rebuild the list from hyprctl clients
+
+Focus changes made while a session is open do not reorder the list.
+"""
+import fcntl
+import json
+import os
+import select
+import signal
+import socket
+import sys
+import time
+
+RUNTIME = os.environ["XDG_RUNTIME_DIR"]
+HYPR_DIR = f"{RUNTIME}/hypr/{os.environ['HYPRLAND_INSTANCE_SIGNATURE']}"
+FIFO = f"{RUNTIME}/hypr-winswitch.fifo"
+LOCK = f"{RUNTIME}/hypr-winswitch.lock"
+
+# True:  each press moves the focused window to the top of the list, so
+#        next/next toggles between the two most recent windows (prev walks
+#        from the least recent end).
+# False: Windows-style sessions, only the window you release the modifier on
+#        moves to the top; windows passed over keep their position.
+IMMEDIATE_COMMIT = False
+
+# A session with no next/prev for this long is treated as finished (guards
+# against a missed modifier-release event).
+SESSION_IDLE_SECONDS = 2.0
+
+
+def log(*a):
+    print(*a, file=sys.stderr, flush=True)
+
+
+def hyprctl(cmd: str) -> bytes:
+    s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    s.connect(f"{HYPR_DIR}/.socket.sock")
+    s.sendall(cmd.encode())
+    buf = b""
+    while chunk := s.recv(65536):
+        buf += chunk
+    s.close()
+    return buf
+
+
+def norm(addr: str) -> str:
+    return addr.strip().lower().removeprefix("0x")
+
+
+class Switcher:
+    def __init__(self):
+        self.mru: list[str] = []      # window addresses, most recent first
+        self.session = None           # {"list": [...], "idx": int} while switching
+        self.active = None            # currently focused window, from events
+        self.reseed()
+
+    # --- list maintenance -------------------------------------------------
+    def reseed(self):
+        clients = json.loads(hyprctl("j/clients"))
+        clients = [c for c in clients if c.get("mapped")]
+        clients.sort(key=lambda c: c.get("focusHistoryID", 1 << 30))
+        self.mru = [norm(c["address"]) for c in clients]
+
+    def touch(self, addr: str):
+        if addr in self.mru:
+            self.mru.remove(addr)
+        self.mru.insert(0, addr)
+
+    def add(self, addr: str):
+        if addr not in self.mru:
+            self.mru.append(addr)
+
+    def remove(self, addr: str):
+        if addr in self.mru:
+            self.mru.remove(addr)
+        if self.session and addr in self.session["list"]:
+            lst = self.session["list"]
+            i = lst.index(addr)
+            lst.remove(addr)
+            if len(lst) < 2:
+                self.session = None
+            elif i < self.session["idx"]:
+                self.session["idx"] -= 1
+            else:
+                self.session["idx"] %= len(lst)
+
+    # --- events from Hyprland ---------------------------------------------
+    def on_active(self, addr: str):
+        if not addr:
+            return
+        self.active = addr
+        if self.session:
+            if addr in self.session["list"]:
+                return  # focus change caused by this session, don't reorder
+            self.session = None  # focus moved elsewhere (mouse, other bind): abort
+        self.touch(addr)
+
+    # --- commands ---------------------------------------------------------
+    def candidates(self) -> list[str]:
+        # Use the workspace of the window that has keyboard focus, not
+        # j/activeworkspace, which follows the mouse on multi-monitor setups.
+        aw = json.loads(hyprctl("j/activewindow") or b"{}")
+        active = norm(aw["address"]) if aw.get("address") else None
+        if active:
+            self.active = active
+            ws = aw["workspace"]["id"]
+        else:
+            ws = json.loads(hyprctl("j/activeworkspace"))["id"]
+        clients = json.loads(hyprctl("j/clients"))
+        on_ws = {norm(c["address"]) for c in clients
+                 if c.get("mapped") and c["workspace"]["id"] == ws}
+        for c in clients:
+            self.add(norm(c["address"]))
+        lst = [a for a in self.mru if a in on_ws]
+        if active in lst:
+            lst.remove(active)
+            lst.insert(0, active)
+        return lst
+
+    def step(self, delta: int):
+        now = time.monotonic()
+        if self.session and now - self.session["t"] > SESSION_IDLE_SECONDS:
+            self.commit()  # stale session: the release event was missed
+        if self.session is None:
+            lst = self.candidates()
+            if len(lst) < 2:
+                return
+            self.session = {"list": lst, "idx": 0, "t": now}
+        s = self.session
+        s["t"] = now
+        s["idx"] = (s["idx"] + delta) % len(s["list"])
+        target = s["list"][s["idx"]]
+        hyprctl(f'dispatch hl.dsp.focus({{ window = "address:0x{target}" }})')
+        if IMMEDIATE_COMMIT:
+            # every switch counts as "used": next/next toggles between two windows
+            self.session = None
+            self.touch(target)
+
+    def commit(self):
+        if self.session is None:
+            return
+        lst = self.session["list"]
+        # prefer the window that really has focus (a click mid-session wins)
+        target = self.active if self.active in lst else lst[self.session["idx"]]
+        self.session = None
+        self.touch(target)
+
+    def handle(self, cmd: str):
+        if os.environ.get("WINSWITCH_DEBUG"):
+            log(f"{time.strftime('%H:%M:%S')} cmd={cmd} active={self.active} session={self.session} mru={self.mru[:4]}")
+        match cmd:
+            case "next":
+                self.step(+1)
+            case "prev":
+                self.step(-1)
+            case "commit":
+                self.commit()
+            case "reseed":
+                self.reseed()
+            case _:
+                log("unknown command:", cmd)
+
+
+def main():
+    lock = open(LOCK, "w")
+    try:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        log("hypr-winswitch already running")
+        return 0
+
+    if os.path.exists(FIFO):
+        os.remove(FIFO)
+    os.mkfifo(FIFO, 0o600)
+    fifo = os.open(FIFO, os.O_RDWR | os.O_NONBLOCK)  # RDWR: never sees EOF
+
+    def cleanup(*_):
+        try:
+            os.remove(FIFO)
+        finally:
+            sys.exit(0)
+
+    signal.signal(signal.SIGTERM, cleanup)
+    signal.signal(signal.SIGINT, cleanup)
+
+    ev = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    ev.connect(f"{HYPR_DIR}/.socket2.sock")
+
+    sw = Switcher()
+    evbuf = b""
+    cmdbuf = b""
+    try:
+        while True:
+            ready, _, _ = select.select([ev, fifo], [], [])
+            if ev in ready:
+                data = ev.recv(65536)
+                if not data:
+                    log("hyprland event socket closed, exiting")
+                    return 0
+                evbuf += data
+                while b"\n" in evbuf:
+                    line, evbuf = evbuf.split(b"\n", 1)
+                    name, _, arg = line.decode(errors="replace").partition(">>")
+                    match name:
+                        case "activewindowv2":
+                            sw.on_active(norm(arg))
+                        case "openwindow":
+                            sw.add(norm(arg.split(",", 1)[0]))
+                        case "closewindow":
+                            sw.remove(norm(arg))
+            if fifo in ready:
+                try:
+                    cmdbuf += os.read(fifo, 4096)
+                except BlockingIOError:
+                    continue
+                while b"\n" in cmdbuf:
+                    line, cmdbuf = cmdbuf.split(b"\n", 1)
+                    cmd = line.decode(errors="replace").strip()
+                    if cmd:
+                        try:
+                            sw.handle(cmd)
+                        except Exception as e:  # keep the daemon alive
+                            log("error handling", cmd, ":", e)
+    finally:
+        try:
+            os.remove(FIFO)
+        except FileNotFoundError:
+            pass
+
+
+if __name__ == "__main__":
+    sys.exit(main())

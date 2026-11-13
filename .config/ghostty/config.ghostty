@@ -8,4 +8,8 @@ window-padding-y = 5
 theme = TokyoNight
 
 keybind = ctrl+,=unbind
-
+# One process per window, each surface in its own systemd scope, so Hyprland can
+# trace spawned windows back to the terminal window that started them
+# (see ~/.config/caelestia/user/origin_workspace.lua).
+gtk-single-instance = false
+linux-cgroup = always

@@ -11,7 +11,7 @@ export ZSH="$HOME/.oh-my-zsh"
 ZSH_THEME="robbyrussell"
 
 
-plugins=(git zoxide 1password pnpm copyfile cp copypath compleat extract colorize colored-man-pages aliases command-not-found)
+plugins=(zsh-autosuggestions compleat git zoxide 1password pnpm copyfile cp copypath compleat extract colorize colored-man-pages aliases command-not-found)
 
 source $ZSH/oh-my-zsh.sh
 

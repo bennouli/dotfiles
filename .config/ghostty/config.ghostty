@@ -1,13 +1,14 @@
-background-opacity = .98
-
+font-family = Ubuntu Mono
 font-feature = -calt
-font-size = 12
-adjust-cell-height = 20%
+font-size = 14
+adjust-cell-height = 0%
 
-window-padding-y = 5
-theme = TokyoNight
+theme = light:Rose Pine Dawn,dark:Rose Pine Moon
 
 keybind = ctrl+,=unbind
+keybind = ctrl+enter=unbind
+
+
 # One process per window, each surface in its own systemd scope, so Hyprland can
 # trace spawned windows back to the terminal window that started them
 # (see ~/.config/caelestia/user/origin_workspace.lua).

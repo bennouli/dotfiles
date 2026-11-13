@@ -218,6 +218,7 @@ iana-etc
 icu
 imagemagick
 iniparser
+inotify-tools
 iproute2
 iptables
 iputils

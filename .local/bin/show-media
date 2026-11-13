@@ -1,0 +1,84 @@
+#!/usr/bin/env bash
+# show-media <file...>           queue images/videos for the tmux media pane (media-pane); marks their tab with •
+# show-media --focus <file...>   same, and the pane switches to their tab
+# show-media --hook              like the first, reading a Claude Code hook's JSON from stdin
+# Each repo + branch gets its own tab, taken from where the session works (the hook's cwd, else $PWD).
+# Silent, always exits 0, does nothing when no media pane exists.
+exec >/dev/null 2>&1
+umask 077
+
+[[ -n $XDG_RUNTIME_DIR ]] || exit 0
+Q=$XDG_RUNTIME_DIR/claude-media
+KEEP=50
+MEDIA_RE='\.(png|jpe?g|gif|webp|bmp|tiff?|svg|mp4|mov|webm|mkv|avi|m4v)$'
+
+session_label() {
+	local sid=$1 name
+	[[ -n $sid ]] || { echo manual; return; }
+	name=$(jq -r --arg s "$sid" 'select(.sessionId == $s) | .name // empty' ~/.claude/sessions/*.json 2>/dev/null | head -1)
+	echo "${name:-${sid:0:8}}"
+}
+
+# Prints four lines for the tab that work in directory $1 belongs to: key, label, git common dir, branch.
+tab_of() {
+	local common branch repo
+	common=$(git -C "$1" rev-parse --path-format=absolute --git-common-dir 2>/dev/null)
+	branch=$(git -C "$1" branch --show-current 2>/dev/null)
+	if [[ -z $common || -z $branch ]]; then
+		printf 'other\nother\n\n\n'
+		return
+	fi
+	repo=${common%/.git}
+	printf '%s\n%s · %s\n%s\n%s\n' "$(printf '%s:%s' "$common" "$branch" | sha1sum | cut -c1-12)" \
+		"${repo##*/}" "$branch" "$common" "$branch"
+}
+
+sid=$CLAUDE_CODE_SESSION_ID
+dir=$PWD
+focus=0
+if [[ $1 == --focus ]]; then
+	focus=1
+	shift
+elif [[ $1 == --hook ]]; then
+	input=$(cat)
+	sid=$(jq -r '.session_id // empty' <<<"$input")
+	dir=$(jq -r '.cwd // empty' <<<"$input")
+	set -- "$(jq -r '.tool_input.file_path // empty' <<<"$input")"
+fi
+
+tmux list-panes -a -F '#{@claude_media}' 2>/dev/null | grep -qx 1 || exit 0
+
+{ read -r key; read -r tab_label; read -r common; read -r branch; } < <(tab_of "${dir:-$PWD}")
+T=$Q/$key
+mkdir -p "$T" || exit 0
+[[ -f $T/tab ]] || printf '%s\n%s\n%s\n' "$tab_label" "$common" "$branch" >"$T/tab"
+label=$(session_label "$sid")
+
+shown=0
+for f in "$@"; do
+	[[ -f $f && ${f,,} =~ $MEDIA_RE && $f != *$'\n'* ]] || continue
+	shown=1
+	f=$(realpath "$f")
+	last=$(printf '%s\n' "$T"/*.meta | sort | tail -1)
+	if [[ -f $last ]] && [[ $(sed -n 2p "$last") == "$f" ]] && cmp -s "$f" "$T/$(head -1 "$last")"; then
+		continue
+	fi
+	id=$(date +%s%N)
+	ext=${f##*.}
+	cp -- "$f" "$T/$id.${ext,,}" || continue
+	printf '%s\n%s\n%s\n%s\n' "$id.${ext,,}" "$f" "$label" "$(date '+%H:%M:%S')" >"$T/$id.tmp"
+	mv "$T/$id.tmp" "$T/$id.meta"
+done
+
+if ((shown && focus)); then
+	echo "$key" >"$Q/.focus.tmp" && mv "$Q/.focus.tmp" "$Q/.focus"
+fi
+
+# ponytail: prune by count only; add a size cap if videos pile up in tmpfs
+printf '%s\n' "$T"/*.meta | sort | head -n -$KEEP | while read -r m; do
+	[[ -f $m ]] || continue
+	name=$(head -1 "$m")
+	[[ $name =~ ^[0-9]+\.[a-z0-9]+$ ]] && rm -f "$T/$name" "$T/.thumbs/$name.png"
+	rm -f "$m"
+done
+exit 0

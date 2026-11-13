@@ -77,3 +77,16 @@ fi
 # make all shell scripts executable
 # any shell scripts in the repo should live in ~/.local/bin
 find "$HOME/.local/bin" -type f -name "*.sh" -exec chmod +x {} \;
+chmod +x "$HOME/.local/bin/"{show-media,media-pane,media-toggle}
+
+#################
+## CLAUDE CODE ##
+#################
+
+# settings.json stays untracked (it holds tokens and machine-specific hooks),
+# so merge the media-pane hook into whatever is there; rerunning replaces it
+mkdir -p "$HOME/.claude"
+settings="$HOME/.claude/settings.json"
+[ -f "$settings" ] || echo '{}' > "$settings"
+jq '.hooks.PostToolUse = ([.hooks.PostToolUse[]? | select(any(.hooks[]?; (.command // "") | contains("show-media")) | not)] + [{"matcher":"Read|Write|Edit","hooks":[{"type":"command","command":"\"$HOME/.local/bin/show-media\" --hook","async":true}]}])' \
+  "$settings" > "$settings.tmp" && mv "$settings.tmp" "$settings"

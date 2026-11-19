@@ -7,6 +7,7 @@ require("user.layout")
 require("user.misc")
 require("user.input")
 require("user.keybinds")
+require("user.floating") -- floating-first, GNOME-style snapping; must come after keybinds
 require("user.origin_workspace")
 
 require("local")

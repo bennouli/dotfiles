@@ -45,6 +45,22 @@ hl.config({
 	},
 })
 
+-----------------------
+--- RAISE ON FOCUS ---
+-----------------------
+
+-- Hyprland raises a floating window when it is clicked, but not when it gets
+-- focus from the keyboard (SUPER+Tab via hypr-winswitch, focus requests from
+-- apps and notifications). Raise on every focus change, like GNOME/KDE.
+-- input.follow_mouse = 2 keeps hovering from changing focus, so windows don't
+-- jump to the front as the pointer passes over them.
+hl.on("window.active", function(w)
+	if not w or not w.floating or not w.mapped or not w.monitor then
+		return
+	end
+	pcall(hl.dispatch, hl.dsp.window.alter_zorder({ window = w, mode = "top" }))
+end)
+
 ---------------------
 --- SNAP PRESETS ---
 ---------------------

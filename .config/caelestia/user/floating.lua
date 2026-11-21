@@ -118,6 +118,63 @@ local function rect_for(name, area)
 	return { x = math.floor(x), y = math.floor(y), w = math.floor(w), h = math.floor(h) }
 end
 
+-----------------------------------
+--- DEFAULT SIZE FOR NEW WINDOWS ---
+-----------------------------------
+
+-- Floating windows open at whatever size the app asks for, which for a
+-- terminal (80x24 cells) is tiny on this screen. Grow new windows that open
+-- smaller than DEFAULT_SIZE in both directions, then center them. Dialogs,
+-- pinned widgets and NO_GROW classes keep the size they ask for.
+local DEFAULT_SIZE = { w = 0.5, h = 0.6 } -- fraction of the usable screen
+-- Lua patterns, matched against the lower-cased window class
+local NO_GROW = { "^hyprland%-run$", "pinentry", "polkit", "^xdg%-desktop%-portal", "qalculate" }
+
+hl.window_rule({ name = "tag-dialogs", match = { modal = true }, tag = "+dialog" })
+
+local function has_tag(w, name)
+	local tags = w.tags
+	if type(tags) == "table" then
+		for _, t in pairs(tags) do
+			if t == name or t == name .. "*" then
+				return true
+			end
+		end
+	elseif type(tags) == "string" then
+		return tags:find(name, 1, true) ~= nil
+	end
+	return false
+end
+
+local function grow_new_window(w)
+	if not w or not w.floating or w.pinned or w.fullscreen ~= 0 or not w.monitor then
+		return
+	end
+	if has_tag(w, "dialog") then
+		return
+	end
+	local class = (w.class or ""):lower()
+	if w.xwayland and (class == "" or (w.title or "") == "") then
+		return
+	end
+	for _, pat in ipairs(NO_GROW) do
+		if class:find(pat) then
+			return
+		end
+	end
+	local area = work_area(w.monitor)
+	local tw, th = math.floor(area.w * DEFAULT_SIZE.w), math.floor(area.h * DEFAULT_SIZE.h)
+	if w.size.x >= tw or w.size.y >= th then
+		return
+	end
+	hl.dispatch(hl.dsp.window.resize({ window = w, x = tw, y = th, relative = false }))
+	hl.dispatch(hl.dsp.window.center({ window = w }))
+end
+
+hl.on("window.open", function(w)
+	pcall(grow_new_window, w)
+end)
+
 -- NEXT[current state][key] -> preset name, "restore" or "center"
 local NEXT = {
 	free = { left = "left", right = "right", up = "max", down = "center" },

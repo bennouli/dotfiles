@@ -1,0 +1,14 @@
+#!/bin/sh
+# Toggle the XP-Pen Deco LW between pen mode (Artist Mode: pressure/tilt,
+# pen events) and mouse mode (Relative Mode: moves like a trackpad, real mouse clicks, so window
+# dragging by header and SUPER+drag work in Hyprland).
+# Bound to pad button 1 (OTD sends F13 = XF86Tools, Hyprland runs this).
+TABLET="XP-Pen Deco LW"
+
+if otd getoutputmode "$TABLET" | grep -q "Artist Mode"; then
+    otd setoutputmode "$TABLET" OpenTabletDriver.Desktop.Output.RelativeMode >/dev/null
+    notify-send -a "Tablet" -i input-mouse -t 1500 "Mouse mode" "Pen moves like a trackpad (no pressure)"
+else
+    otd setoutputmode "$TABLET" OpenTabletDriver.Desktop.Output.LinuxArtistMode >/dev/null
+    notify-send -a "Tablet" -i input-tablet -t 1500 "Pen mode" "Pressure and tilt active"
+fi

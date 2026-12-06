@@ -113,3 +113,6 @@ hl.bind(mainMod .. " + ALT + L", function()
 	hl.dispatch(hl.dsp.exec_cmd("caelestia shell -d"))
 	hl.dispatch(hl.dsp.global("caelestia:lock"))
 end, { locked = true })
+
+-- XP-Pen Deco LW: pad button 1 (OTD sends F13 = XF86Tools) toggles pen/mouse mode
+hl.bind("XF86Tools", hl.dsp.exec_cmd("~/.local/bin/otd-toggle-mode"))

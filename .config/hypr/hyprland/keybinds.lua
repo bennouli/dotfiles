@@ -122,7 +122,166 @@ create_bind(vars.kbWindowDecreaseHeight, fn.resize_active_window(0, -10), repeat
 create_bind(vars.kbWindowIncreaseHeight, fn.resize_active_window(0, 10), repeating)
 
 create_bind({ vars.kbMoveWindow, "SUPER + mouse:272" }, hl.dsp.window.drag(), mouse)
-create_bind({ vars.kbResizeWindow, "SUPER + mouse:273" }, hl.dsp.window.resize(), mouse)
+
+-- Axis-aware SUPER+RMB resize: grab near a window's left/right edge -> width only,
+-- top/bottom edge -> height only, near a corner (or the centre) -> both axes.
+local EDGE_ZONE, MIN_SIZE = 0.25, 100
+local rz -- active resize state
+
+-- Topmost window at (cx, cy), mirroring Hyprland's own hit test (desktop/state/ViewHitTester.cpp):
+-- hl.get_windows() is ordered bottom->top, and pinned floating > floating > tiled.
+-- `pad` grows each box (the border grab area); `floating_only` skips the tiled pass.
+local function rz_top_window(cx, cy, pad, floating_only)
+    local ws = hl.get_active_workspace()
+    local wins = hl.get_windows()
+    local function hit(w, pass)
+        if not (w.mapped and not w.hidden and w.at and w.size) then return false end
+        if pass == 1 then
+            if not (w.floating and w.pinned) then return false end
+        else
+            if not (ws and w.workspace and w.workspace.id == ws.id) then return false end
+            if pass == 2 and not (w.floating and not w.pinned) then return false end
+            if pass == 3 and w.floating then return false end
+        end
+        return cx >= w.at.x - pad and cx < w.at.x + w.size.x + pad
+            and cy >= w.at.y - pad and cy < w.at.y + w.size.y + pad
+    end
+    for pass = 1, floating_only and 2 or 3 do
+        for i = #wins, 1, -1 do
+            if hit(wins[i], pass) then return wins[i] end
+        end
+    end
+end
+
+local function rz_find_window(cx, cy)
+    return rz_top_window(cx, cy, 0, false)
+end
+
+-- -1 = grabbed the low (left/top) side, 1 = high side, 0 = middle (axis locked)
+local function rz_zone(u)
+    if u < EDGE_ZONE then return -1 end
+    if u > 1 - EDGE_ZONE then return 1 end
+    return 0
+end
+
+local rz_timer = hl.timer(function()
+    if not rz then return end
+    -- click-focus can land on whatever sits beside the border *after* the bind ran; re-assert
+    local act = hl.get_active_window()
+    if not act or tostring(act) ~= tostring(rz.win) then
+        hl.dispatch(hl.dsp.focus({ window = rz.win }))
+    end
+    local c = hl.get_cursor_pos()
+    local dx, dy = (c.x - rz.cx) * rz.ax, (c.y - rz.cy) * rz.ay
+    if rz.floating then
+        local w = math.max(MIN_SIZE, rz.w + dx * rz.sx)
+        local h = math.max(MIN_SIZE, rz.h + dy * rz.sy)
+        local x = rz.sx < 0 and rz.x + rz.w - w or rz.x
+        local y = rz.sy < 0 and rz.y + rz.h - h or rz.y
+        hl.dispatch(hl.dsp.window.resize({ window = rz.win, x = w, y = h, relative = false }))
+        hl.dispatch(hl.dsp.window.move({ window = rz.win, x = x, y = y, relative = false }))
+    else
+        -- tiled: feed incremental deltas to the layout
+        local ix, iy = dx * rz.sx - rz.px, dy * rz.sy - rz.py
+        rz.px, rz.py = dx * rz.sx, dy * rz.sy
+        if ix ~= 0 or iy ~= 0 then
+            hl.dispatch(hl.dsp.window.resize({ window = rz.win, x = ix, y = iy, relative = true }))
+        end
+    end
+end, { timeout = 8, type = "repeat" })
+rz_timer:set_enabled(false)
+
+-- windowsMove animation would lag every per-tick resize/move; off while dragging.
+-- Keep the restore values in sync with user/animations.lua.
+local function rz_set_anim(on)
+    if on then
+        hl.animation({ leaf = "windowsMove", enabled = true, speed = 3.5, spring = "appleQuick" })
+    else
+        hl.animation({ leaf = "windowsMove", enabled = false })
+    end
+end
+
+local function rz_stop()
+    rz_timer:set_enabled(false)
+    if rz then rz_set_anim(true) end
+    if rz and rz.src == "border" then hl.config({ general = { resize_on_border = true } }) end
+    rz = nil
+end
+
+local function rz_begin(win, c, zx, zy, ax, ay, src)
+    rz = {
+        win = win, floating = win.floating, cx = c.x, cy = c.y, src = src,
+        x = win.at.x, y = win.at.y, w = win.size.x, h = win.size.y,
+        sx = zx, sy = zy, ax = ax, ay = ay, px = 0, py = 0,
+    }
+    -- the click may have landed on whatever is beside the border; keep focus on this window
+    hl.dispatch(hl.dsp.focus({ window = win }))
+    rz_set_anim(false)
+    rz_timer:set_enabled(true)
+end
+
+local function rz_start()
+    local c = hl.get_cursor_pos()
+    local win = rz_find_window(c.x, c.y)
+    if not win or (win.fullscreen or 0) ~= 0 then return end
+    local u, v = (c.x - win.at.x) / win.size.x, (c.y - win.at.y) / win.size.y
+    local zx, zy = rz_zone(u), rz_zone(v)
+    local ax, ay = 1, 1
+    if zx ~= 0 and zy == 0 then ay = 0 end -- left/right edge: width only
+    if zy ~= 0 and zx == 0 then ax = 0 end -- top/bottom edge: height only
+    if zx == 0 then zx = u < 0.5 and -1 or 1 end -- centre: nearest corner, like stock
+    if zy == 0 then zy = v < 0.5 and -1 or 1 end
+    rz_begin(win, c, zx, zy, ax, ay, "super")
+end
+
+for _, key in ipairs(flatten_keybinds({ vars.kbResizeWindow, "SUPER + mouse:273" })) do
+    hl.bind(key, rz_start)
+    hl.bind(key, rz_stop, release)
+end
+
+-- Plain left-drag on a floating window's border: let Hyprland's resize_on_border do the
+-- grab/cursor, but pin the unwanted axis. Edge -> one axis, corner -> both.
+-- Zone sizes must match general.extend_border_grab_area / border_size (user/general.lua).
+local BORDER_OUT, BORDER_IN, CORNER_LEN = 20, 3, 28
+
+-- Returns "consume" when the press landed outside the window rect (in the extended grab area):
+-- passing that press on would make Hyprland click-focus (and click) whatever lies beside the
+-- border, i.e. the focus flash. Presses on the inner BORDER_IN band hit the window itself, so
+-- they keep passing through and apps keep their edge pixels (scrollbars, tabs).
+local function border_start()
+    local c = hl.get_cursor_pos()
+    -- only the window that is on top at the cursor may be grabbed; a border hidden behind
+    -- another window belongs to that window's body (or its own grab area), not to the one below
+    local win = rz_top_window(c.x, c.y, BORDER_OUT, true)
+    if not win or (win.fullscreen or 0) ~= 0 then return end
+    local x0, y0, x1, y1 = win.at.x, win.at.y, win.at.x + win.size.x, win.at.y + win.size.y
+    local nl, nr, nt, nb = c.x - x0, x1 - c.x, c.y - y0, y1 - c.y
+    if math.min(nl, nr, nt, nb) > BORDER_IN then return end -- on the window's body
+    local zx = nl <= BORDER_IN and -1 or nr <= BORDER_IN and 1 or 0
+    local zy = nt <= BORDER_IN and -1 or nb <= BORDER_IN and 1 or 0
+    if zx ~= 0 and zy == 0 then
+        if nt < CORNER_LEN then zy = -1 elseif nb < CORNER_LEN then zy = 1 end
+    elseif zy ~= 0 and zx == 0 then
+        if nl < CORNER_LEN then zx = -1 elseif nr < CORNER_LEN then zx = 1 end
+    end
+    if zx == 0 and zy == 0 then return end
+    -- stop the built-in border resize from also acting on this drag (restored in rz_stop);
+    -- still needed for passed inside-rect presses (native resize also fires in curved corners)
+    hl.config({ general = { resize_on_border = false } })
+    rz_begin(win, c, zx ~= 0 and zx or 1, zy ~= 0 and zy or 1, zx ~= 0 and 1 or 0, zy ~= 0 and 1 or 0, "border")
+    if c.x < x0 or c.x >= x1 or c.y < y0 or c.y >= y1 then return "consume" end
+end
+
+-- Consuming bind that passes every press it doesn't claim. Passing is the default on purpose:
+-- if border_start errors, a consuming LMB bind would otherwise swallow every left click.
+hl.bind("mouse:272", function()
+    local ok, res = pcall(border_start)
+    if ok and res == "consume" then return end
+    return { pass_event = true }
+end)
+hl.bind("mouse:272", function() if rz and rz.src == "border" then rz_stop() end end, { release = true, non_consuming = true })
+
+-- Window actions (continued)
 create_bind(vars.kbCenterWindow, hl.dsp.window.center())
 create_bind(vars.kbNormalizeWindow, function()
     hl.dispatch(hl.dsp.window.resize(fn.resize_by_screen(55, 70)))

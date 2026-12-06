@@ -17,7 +17,7 @@ hl.config({
 hl.config({
 	general = {
 		resize_on_border = true, -- Drag borders/gaps to resize (tiled + floating)
-		extend_border_grab_area = 10, -- Grab area in px beyond the 2px border
+		extend_border_grab_area = 20, -- Grab area in px beyond the 2px border
 		hover_icon_on_border = true, -- Show the resize cursor when hovering an edge
 		resize_corner = 0, -- 0 = use whichever corner you grabbed (1-4 forces one)
 	},

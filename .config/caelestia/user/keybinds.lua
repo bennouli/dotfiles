@@ -41,7 +41,7 @@ hl.bind(mainMod .. " + mouse:272", hl.dsp.window.drag(), { mouse = true })
 hl.bind(mainMod .. " + mouse:273", hl.dsp.window.resize(), { mouse = true })
 
 -- switch input language
-hl.bind("SUPER + SHIFT_L", hl.dsp.exec_cmd("hyprctl switchxkblayout all next"))
+hl.bind("SUPER + Space", hl.dsp.exec_cmd("hyprctl switchxkblayout all next"))
 
 -- Windows-style window switching (see ~/.local/bin/hypr-winswitch):
 -- most-recently-used order on the current workspace, the selection is

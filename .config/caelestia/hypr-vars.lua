@@ -77,10 +77,10 @@ return {
 	kbPrevWsGroup = "CTRL + SUPER + mouse_up",
 
 	-- Window Group
-	kbWindowCycleNext = "SUPER + TAB",
-	kbWindowCyclePrev = "SHIFT + SUPER + TAB",
-	kbWindowGroupCycleNext = "CTRL + SUPER + TAB",
-	kbWindowGroupCyclePrev = "CTRL + SHIFT + SUPER + TAB",
+	kbWindowCycleNext = "ALT + TAB",
+	kbWindowCyclePrev = "SHIFT + ALT + TAB",
+	kbWindowGroupCycleNext = "CTRL + ALT + TAB",
+	kbWindowGroupCyclePrev = "CTRL + SHIFT + ALT + TAB",
 	kbUngroup = "SUPER + U",
 	kbToggleGroup = "SUPER + Comma",
 	kbGroupLockActive = "SUPER + SHIFT + Comma",
@@ -133,7 +133,7 @@ return {
 	kbVolumeMute = "SUPER + SHIFT + M",
 
 	-- Misc
-	kbLauncher = "SUPER + Space",
+	kbLauncher = "ALT + Space",
 	kbSession = "CTRL + ALT + Delete",
 	kbShowSidebar = "SUPER + N",
 	kbClearNotifs = "CTRL + ALT + C",

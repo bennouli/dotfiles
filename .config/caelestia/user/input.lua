@@ -8,7 +8,7 @@ hl.config({
 		kb_layout = "us,de",
 		kb_variant = "",
 		kb_model = "",
-		kb_options = "caps:ctrl_modifier, altwin:swap_lalt_lwin, compose:ralt",
+		kb_options = "caps:ctrl_modifier, compose:ralt",
 		kb_rules = "",
 
 		repeat_rate = 65,

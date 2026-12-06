@@ -92,6 +92,10 @@ if switchMod and mod_keysyms[switchMod] and type(vars.kbWindowCyclePrev) == "str
 			{ release = true, transparent = true, ignore_mods = true }
 		)
 	end
+	-- Debug: drop a "=== MARK ===" line into ~/.cache/hypr-winswitch.log
+	-- (daemon must run with WINSWITCH_DEBUG=1, see execs.lua). Press it the
+	-- moment the alt-tab order feels wrong.
+	hl.bind("SUPER + ALT + M", winswitch("mark", "notify-send hypr-winswitch 'daemon not running'"))
 end
 
 -- Launcher: caelestia's "launcher" global shortcut only toggles in onReleased

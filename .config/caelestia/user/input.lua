@@ -24,6 +24,13 @@ hl.config({
 	},
 })
 
+-- Don't warp the cursor to the focused window when focus changes
+hl.config({
+	cursor = {
+		no_warps = true,
+	},
+})
+
 -- See https://wiki.hypr.land/Configuring/Gestures
 hl.gesture({
 	fingers = 3,

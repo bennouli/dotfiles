@@ -10,10 +10,22 @@ Commands arrive on a FIFO ($XDG_RUNTIME_DIR/hypr-winswitch.fifo):
   commit  end the session: the window you stopped on becomes most recent,
           windows passed over keep their old position (bind to modifier release)
   reseed  rebuild the list from hyprctl clients
+  mark    write a '=== MARK ===' line with the full state to the debug log
+
+With WINSWITCH_DEBUG=1 every command, focus event and MRU change is logged
+to stderr with millisecond timestamps and window names.
 
 Focus changes made while a session is open do not reorder the list.
+
+Hyprland occasionally does not deliver the modifier-release bind (`commit`),
+which left a session open: the next alt-tab went one window too deep. So while
+a session is open the daemon also reads the kernel's key state for the
+modifier (EVIOCGKEY on /dev/input/event*, needs the `input` group; read-only,
+no grab) every MOD_POLL_SECONDS and commits as soon as it is up. Keyboards are
+opened once at startup and kept open.
 """
 import fcntl
+import glob
 import json
 import os
 import select
@@ -38,9 +50,110 @@ IMMEDIATE_COMMIT = False
 # against a missed modifier-release event).
 SESSION_IDLE_SECONDS = 2.0
 
+# Helper windows that belong to another window of the same process, matched by
+# (class, exact title). They never show up in the alt-tab list, and focusing
+# one counts as using its owner window.
+#   Emulator/Emulator: the Android emulator's side toolbar (separate X11 window)
+COMPANIONS = {("Emulator", "Emulator")}
+
+# Modifier that holds a switch open, as linux/input-event-codes.h keycodes:
+# ALT = (56, 100) for KEY_LEFTALT/KEY_RIGHTALT; SUPER would be (125, 126).
+# Empty disables the kernel key-state check (then only the release bind and
+# SESSION_IDLE_SECONDS end a session). Input that bypasses /dev/input (a
+# Wayland virtual keyboard, e.g. wayvnc) would look like "modifier up".
+MOD_KEYCODES = (56, 100)
+MOD_POLL_SECONDS = 0.03
+
+_KEY_BYTES = 96  # (KEY_MAX 0x2ff + 1) / 8
+_EVIOCGBIT_KEY = (2 << 30) | (_KEY_BYTES << 16) | (ord("E") << 8) | (0x20 + 1)  # EV_KEY
+_EVIOCGKEY = (2 << 30) | (_KEY_BYTES << 16) | (ord("E") << 8) | 0x18
+
+
+def _bit(buf, code: int) -> int:
+    return buf[code // 8] >> (code % 8) & 1
+
+
+class ModKeys:
+    """Is the switch modifier physically held? Reads kernel key state.
+
+    Keyboards stay open: opening/closing an evdev node costs 10-30 ms each
+    (32 nodes here = ~0.5 s), far too slow per alt-tab. refresh() only opens
+    nodes that appeared since the last call, so it is cheap when nothing
+    changed. We never read() the fds, so their event queues just overflow
+    (per-client, harmless)."""
+
+    def __init__(self):
+        self.kbd: dict[str, tuple[int, int]] = {}   # path -> (inode, fd), has the modifier key
+        self.other: set[tuple[str, int]] = set()     # (path, inode) checked, no modifier key
+
+    @property
+    def fds(self) -> list[int]:
+        return [fd for _, fd in self.kbd.values()]
+
+    def _drop(self, path: str):
+        _, fd = self.kbd.pop(path)
+        try:
+            os.close(fd)
+        except OSError:
+            pass
+
+    def refresh(self):
+        if not MOD_KEYCODES:
+            return
+        nodes = {}
+        for path in glob.glob("/dev/input/event*"):
+            try:
+                nodes[path] = os.stat(path).st_ino
+            except OSError:
+                pass
+        for path, (ino, _) in list(self.kbd.items()):
+            if nodes.get(path) != ino:  # unplugged or node reused
+                self._drop(path)
+        self.other = {(p, i) for p, i in self.other if nodes.get(p) == i}
+        for path, ino in nodes.items():
+            if path in self.kbd or (path, ino) in self.other:
+                continue
+            try:
+                fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK)
+            except OSError:
+                continue
+            try:
+                caps = bytearray(_KEY_BYTES)
+                fcntl.ioctl(fd, _EVIOCGBIT_KEY, caps)
+                if any(_bit(caps, c) for c in MOD_KEYCODES):
+                    self.kbd[path] = (ino, fd)
+                    continue
+            except OSError:
+                pass
+            os.close(fd)
+            self.other.add((path, ino))
+
+    def held(self):
+        """True/False, or None when no keyboard can be read."""
+        down, alive = False, False
+        for path, (_, fd) in list(self.kbd.items()):
+            state = bytearray(_KEY_BYTES)
+            try:
+                fcntl.ioctl(fd, _EVIOCGKEY, state)
+            except OSError:  # unplugged
+                self._drop(path)
+                continue
+            alive = True
+            down = down or any(_bit(state, c) for c in MOD_KEYCODES)
+        return down if alive else None
+
+
+DEBUG = bool(os.environ.get("WINSWITCH_DEBUG"))
+
 
 def log(*a):
     print(*a, file=sys.stderr, flush=True)
+
+
+def dbg(msg: str):
+    if DEBUG:
+        t = time.time()
+        log(f"{time.strftime('%H:%M:%S', time.localtime(t))}.{int(t * 1000) % 1000:03d} {msg}")
 
 
 def hyprctl(cmd: str) -> bytes:
@@ -54,6 +167,12 @@ def hyprctl(cmd: str) -> bytes:
     return buf
 
 
+def wskey(ws: dict):
+    """Workspace identity. Special workspaces (e.g. special:sysmon) come
+    without an "id" in Hyprland 0.57's JSON, so prefer the name."""
+    return ws.get("name") or ws.get("id")
+
+
 def norm(addr: str) -> str:
     return addr.strip().lower().removeprefix("0x")
 
@@ -63,14 +182,66 @@ class Switcher:
         self.mru: list[str] = []      # window addresses, most recent first
         self.session = None           # {"list": [...], "idx": int} while switching
         self.active = None            # currently focused window, from events
+        self.names: dict[str, str] = {}  # addr -> "class:title", for the debug log
+        self.owner: dict[str, str] = {}  # companion addr -> owner window addr
+        self.mods = ModKeys()
+        self.mods.refresh()  # slow (opens every input node once), at startup only
         self.reseed()
+
+    # --- companion windows (see COMPANIONS) -------------------------------
+    def update_companions(self, clients):
+        mains: dict[int, list] = {}
+        comps = []
+        for c in clients:
+            if (c.get("class"), c.get("title")) in COMPANIONS:
+                comps.append(c)
+            else:
+                mains.setdefault(c.get("pid"), []).append(c)
+        owner = {}
+        for c in comps:
+            cands = mains.get(c.get("pid"), [])
+            # prefer an owner on the same workspace
+            cands = sorted(cands, key=lambda m: wskey(m.get("workspace", {})) != wskey(c.get("workspace", {})))
+            if cands:
+                owner[norm(c["address"])] = norm(cands[0]["address"])
+        self.owner = owner
+        self.mru = [a for a in self.mru if a not in owner]
+
+    def canon(self, addr: str) -> str:
+        if addr not in self.owner and self.names.get(addr, "").split(":", 1) in (
+                [c, t] for c, t in COMPANIONS):
+            clients = json.loads(hyprctl("j/clients"))  # companion we haven't paired yet
+            self.remember(clients)
+            self.update_companions(clients)
+        return self.owner.get(addr, addr)
+
+    # --- debug helpers ----------------------------------------------------
+    def remember(self, clients):
+        for c in clients:
+            self.names[norm(c["address"])] = f'{c.get("class", "")}:{c.get("title", "")}'
+
+    def n(self, addr) -> str:
+        if not addr:
+            return "-"
+        return f"{self.names.get(addr, '?')[:40]}[{addr[-4:]}]"
+
+    def ns(self, lst) -> str:
+        return " > ".join(self.n(a) for a in lst)
+
+    def state(self) -> str:
+        s = self.session
+        sess = (f"session(idx={s['idx']} age={time.monotonic() - s['t']:.2f}s: {self.ns(s['list'])})"
+                if s else "no session")
+        return f"active={self.n(self.active)} {sess}\n    mru: {self.ns(self.mru)}"
 
     # --- list maintenance -------------------------------------------------
     def reseed(self):
         clients = json.loads(hyprctl("j/clients"))
         clients = [c for c in clients if c.get("mapped")]
+        self.remember(clients)
         clients.sort(key=lambda c: c.get("focusHistoryID", 1 << 30))
         self.mru = [norm(c["address"]) for c in clients]
+        self.update_companions(clients)
 
     def touch(self, addr: str):
         if addr in self.mru:
@@ -78,10 +249,12 @@ class Switcher:
         self.mru.insert(0, addr)
 
     def add(self, addr: str):
-        if addr not in self.mru:
+        if addr not in self.mru and addr not in self.owner:
             self.mru.append(addr)
 
     def remove(self, addr: str):
+        self.owner.pop(addr, None)
+        self.owner = {c: o for c, o in self.owner.items() if o != addr}  # orphans become normal
         if addr in self.mru:
             self.mru.remove(addr)
         if self.session and addr in self.session["list"]:
@@ -99,12 +272,30 @@ class Switcher:
     def on_active(self, addr: str):
         if not addr:
             return
-        self.active = addr
+        own = self.canon(addr)
+        if own != addr:
+            dbg(f"  ev focus {self.n(addr)} = toolbar of {self.n(own)}")
+            addr = own
+        if not self.session and addr == self.active and self.mru[:1] == [addr]:
+            return  # re-sent for the same window (e.g. its title changed): no-op
         if self.session:
-            if addr in self.session["list"]:
+            s = self.session
+            idle = time.monotonic() - s["t"]
+            if addr in s["sent"] and idle <= SESSION_IDLE_SECONDS:
+                self.active = addr
+                dbg(f"  ev focus {self.n(addr)} (inside session, MRU unchanged)")
                 return  # focus change caused by this session, don't reorder
-            self.session = None  # focus moved elsewhere (mouse, other bind): abort
+            # Focus moved by something else (click, other bind, app), or the
+            # session sat idle: the modifier release was missed or the switch is
+            # over. Finish it (the window we were on counts as used), then
+            # record this focus change normally. Without this a missed release
+            # freezes the MRU until the next alt-tab.
+            why = "idle %.1fs" % idle if addr in s["sent"] else "not from this switch"
+            dbg(f"  ev focus {self.n(addr)} during session ({why}) -> finish session first")
+            self.commit()
+        self.active = addr
         self.touch(addr)
+        dbg(f"  ev focus {self.n(addr)} -> touched\n    mru: {self.ns(self.mru)}")
 
     # --- commands ---------------------------------------------------------
     def candidates(self) -> list[str]:
@@ -114,12 +305,16 @@ class Switcher:
         active = norm(aw["address"]) if aw.get("address") else None
         if active:
             self.active = active
-            ws = aw["workspace"]["id"]
+            ws = wskey(aw.get("workspace", {}))
         else:
-            ws = json.loads(hyprctl("j/activeworkspace"))["id"]
+            ws = wskey(json.loads(hyprctl("j/activeworkspace")))
         clients = json.loads(hyprctl("j/clients"))
+        self.remember(clients)
+        self.update_companions(clients)
+        if active:
+            active = self.active = self.owner.get(active, active)
         on_ws = {norm(c["address"]) for c in clients
-                 if c.get("mapped") and c["workspace"]["id"] == ws}
+                 if c.get("mapped") and wskey(c.get("workspace", {})) == ws}
         for c in clients:
             self.add(norm(c["address"]))
         lst = [a for a in self.mru if a in on_ws]
@@ -131,17 +326,28 @@ class Switcher:
     def step(self, delta: int):
         now = time.monotonic()
         if self.session and now - self.session["t"] > SESSION_IDLE_SECONDS:
+            dbg(f"  STALE session ({now - self.session['t']:.2f}s idle) -> auto-commit")
             self.commit()  # stale session: the release event was missed
         if self.session is None:
             lst = self.candidates()
             if len(lst) < 2:
+                dbg(f"  <2 candidates on workspace, nothing to do: {self.ns(lst)}")
                 return
-            self.session = {"list": lst, "idx": 0, "t": now}
+            self.session = {"list": lst, "idx": 0, "t": now, "sent": {lst[0]}}
+            dbg(f"  session START: {self.ns(lst)}")
+            new_session = True
+        else:
+            new_session = False
         s = self.session
         s["t"] = now
         s["idx"] = (s["idx"] + delta) % len(s["list"])
         target = s["list"][s["idx"]]
+        s["sent"].add(target)
+        dbg(f"  step -> idx {s['idx']}: {self.n(target)}")
         hyprctl(f'dispatch hl.dsp.focus({{ window = "address:0x{target}" }})')
+        if new_session:  # after the focus change, so hotplug rescans never delay it
+            self.mods.refresh()
+            dbg(f"  modifier held: {self.mods.held()} ({len(self.mods.fds)} keyboards)")
         if IMMEDIATE_COMMIT:
             # every switch counts as "used": next/next toggles between two windows
             self.session = None
@@ -149,16 +355,30 @@ class Switcher:
 
     def commit(self):
         if self.session is None:
+            dbg("  commit with NO session (ignored)")
             return
         lst = self.session["list"]
         # prefer the window that really has focus (a click mid-session wins)
         target = self.active if self.active in lst else lst[self.session["idx"]]
+        if target != lst[self.session["idx"]]:
+            dbg(f"  commit: active {self.n(self.active)} != stepped {self.n(lst[self.session['idx']])}")
         self.session = None
         self.touch(target)
+        dbg(f"  COMMIT {self.n(target)}\n    mru: {self.ns(self.mru)}")
+
+    def poll_mods(self):
+        """Commit when the modifier is physically up (release bind missed)."""
+        if self.session is None:
+            return
+        if self.mods.fds and self.mods.held() is False:
+            dbg("  modifier is up (kernel key state) -> commit")
+            self.commit()
 
     def handle(self, cmd: str):
-        if os.environ.get("WINSWITCH_DEBUG"):
-            log(f"{time.strftime('%H:%M:%S')} cmd={cmd} active={self.active} session={self.session} mru={self.mru[:4]}")
+        if cmd == "mark":
+            dbg(f"=== MARK === {self.state()}")
+            return
+        dbg(f"cmd {cmd}")
         match cmd:
             case "next":
                 self.step(+1)
@@ -202,7 +422,8 @@ def main():
     cmdbuf = b""
     try:
         while True:
-            ready, _, _ = select.select([ev, fifo], [], [])
+            poll = sw.session is not None and bool(sw.mods.fds)
+            ready, _, _ = select.select([ev, fifo], [], [], MOD_POLL_SECONDS if poll else None)
             if ev in ready:
                 data = ev.recv(65536)
                 if not data:
@@ -212,13 +433,27 @@ def main():
                 while b"\n" in evbuf:
                     line, evbuf = evbuf.split(b"\n", 1)
                     name, _, arg = line.decode(errors="replace").partition(">>")
-                    match name:
-                        case "activewindowv2":
-                            sw.on_active(norm(arg))
-                        case "openwindow":
-                            sw.add(norm(arg.split(",", 1)[0]))
-                        case "closewindow":
-                            sw.remove(norm(arg))
+                    try:
+                        match name:
+                            case "activewindowv2":
+                                sw.on_active(norm(arg))
+                            case "openwindow":
+                                addr, _ws, cls, title = (arg.split(",", 3) + ["", "", ""])[:4]
+                                sw.names[norm(addr)] = f"{cls}:{title}"
+                                sw.add(norm(addr))
+                                dbg(f"  ev open {sw.n(norm(addr))}")
+                            case "closewindow":
+                                dbg(f"  ev close {sw.n(norm(arg))}")
+                                sw.remove(norm(arg))
+                            case "windowtitlev2":
+                                addr, _, title = arg.partition(",")
+                                addr = norm(addr)
+                                cls = sw.names.get(addr, ":").split(":", 1)[0]
+                                sw.names[addr] = f"{cls}:{title}"
+                            case "workspacev2":
+                                dbg(f"  ev workspace {arg}")
+                    except Exception as e:  # keep the daemon alive
+                        log("error handling event", name, ":", e)
             if fifo in ready:
                 try:
                     cmdbuf += os.read(fifo, 4096)
@@ -231,7 +466,18 @@ def main():
                         try:
                             sw.handle(cmd)
                         except Exception as e:  # keep the daemon alive
-                            log("error handling", cmd, ":", e)
+                            log("error handling", cmd, ":", repr(e))
+                            if cmd in ("next", "prev"):  # never leave alt-tab dead
+                                sw.session = None
+                                fwd = "" if cmd == "next" else "{ next = false }"
+                                try:
+                                    hyprctl(f"dispatch hl.dsp.window.cycle_next({fwd})")
+                                except Exception:
+                                    pass
+            try:
+                sw.poll_mods()
+            except Exception as e:  # keep the daemon alive
+                log("error polling modifier:", e)
     finally:
         try:
             os.remove(FIFO)

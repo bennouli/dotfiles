@@ -39,6 +39,6 @@ hl.config({
 -- Monday-first calendar (Qt reads first day of week from LC_TIME)
 hl.env("LC_TIME", "de_DE.UTF-8")
 
--- Steam is XWayland and force_zero_scaling renders it at 1x; match the monitor scale.
--- Keep in sync with ~/.local/share/applications/steam.desktop
-hl.env("STEAM_FORCE_DESKTOPUI_SCALING", "1.33")
+-- Steam is XWayland and force_zero_scaling renders it at 1x. Its scale is set in-app:
+-- Steam > Settings > Accessibility > UI Scale (accessibility_desktop_ui_scale) = 1.2.
+-- STEAM_FORCE_DESKTOPUI_SCALING / -forcedesktopscaling are no longer read by the client.

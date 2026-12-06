@@ -8,7 +8,7 @@ hl.config({
 		kb_layout = "us,de",
 		kb_variant = "",
 		kb_model = "",
-		kb_options = "caps:ctrl_modifier, altwin:swap_lalt_lwin, compose:ralt",
+		kb_options = "caps:ctrl_modifier, compose:ralt",
 		kb_rules = "",
 
 		repeat_rate = 65,
@@ -21,6 +21,13 @@ hl.config({
 		touchpad = {
 			natural_scroll = true,
 		},
+	},
+})
+
+-- Don't warp the cursor to the focused window when focus changes
+hl.config({
+	cursor = {
+		no_warps = true,
 	},
 })
 

@@ -38,10 +38,11 @@ hl.bind(mainMod .. " + mouse_up", hl.dsp.focus({ workspace = "e-1" }))
 
 -- Move/resize windows with mainMod + LMB/RMB and dragging
 hl.bind(mainMod .. " + mouse:272", hl.dsp.window.drag(), { mouse = true })
-hl.bind(mainMod .. " + mouse:273", hl.dsp.window.resize(), { mouse = true })
+-- SUPER+RMB resize is handled by the axis-aware version in hypr/hyprland/keybinds.lua
+-- hl.bind(mainMod .. " + mouse:273", hl.dsp.window.resize(), { mouse = true })
 
 -- switch input language
-hl.bind("SUPER + SHIFT_L", hl.dsp.exec_cmd("hyprctl switchxkblayout all next"))
+hl.bind("SUPER + Space", hl.dsp.exec_cmd("hyprctl switchxkblayout all next"))
 
 -- Windows-style window switching (see ~/.local/bin/hypr-winswitch):
 -- most-recently-used order on the current workspace, the selection is
@@ -92,6 +93,10 @@ if switchMod and mod_keysyms[switchMod] and type(vars.kbWindowCyclePrev) == "str
 			{ release = true, transparent = true, ignore_mods = true }
 		)
 	end
+	-- Debug: drop a "=== MARK ===" line into ~/.cache/hypr-winswitch.log
+	-- (daemon must run with WINSWITCH_DEBUG=1, see execs.lua). Press it the
+	-- moment the alt-tab order feels wrong.
+	hl.bind("SUPER + ALT + M", winswitch("mark", "notify-send hypr-winswitch 'daemon not running'"))
 end
 
 -- Launcher: caelestia's "launcher" global shortcut only toggles in onReleased
@@ -109,3 +114,6 @@ hl.bind(mainMod .. " + ALT + L", function()
 	hl.dispatch(hl.dsp.exec_cmd("caelestia shell -d"))
 	hl.dispatch(hl.dsp.global("caelestia:lock"))
 end, { locked = true })
+
+-- XP-Pen Deco LW: pad button 1 (OTD sends F13 = XF86Tools) toggles pen/mouse mode
+hl.bind("XF86Tools", hl.dsp.exec_cmd("~/.local/bin/otd-toggle-mode"))

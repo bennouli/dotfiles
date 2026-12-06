@@ -16,7 +16,10 @@ hl.on("hyprland.start", function()
 	hl.exec_cmd("systemctl --user start hyprpolkitagent")
 	hl.exec_cmd("1password --silent")
 	hl.exec_cmd("easyeffects --gapplication-service")
-	hl.exec_cmd(os.getenv("HOME") .. "/.local/bin/hypr-winswitch") -- alt-tab window switcher daemon
+	-- alt-tab window switcher daemon. WINSWITCH_DEBUG=1 logs every switch and
+	-- focus event to ~/.cache/hypr-winswitch.log (debugging focus order; drop
+	-- the env and redirect once done).
+	hl.exec_cmd("WINSWITCH_DEBUG=1 " .. os.getenv("HOME") .. "/.local/bin/hypr-winswitch 2>>" .. os.getenv("HOME") .. "/.cache/hypr-winswitch.log")
 	hl.exec_cmd("xhost +si:localuser:root")
 end)
 

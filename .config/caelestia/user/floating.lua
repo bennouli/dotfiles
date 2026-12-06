@@ -36,7 +36,7 @@ hl.window_rule({
 hl.config({
 	general = {
 		snap = {
-			enabled = true,
+			enabled = false,
 			window_gap = 20,
 			monitor_gap = 20,
 			respect_gaps = true,
@@ -122,13 +122,8 @@ end
 --- DEFAULT SIZE FOR NEW WINDOWS ---
 -----------------------------------
 
--- Floating windows open at whatever size the app asks for, which for a
--- terminal (80x24 cells) is tiny on this screen. Grow new windows that open
--- smaller than DEFAULT_SIZE in both directions, then center them. Dialogs,
--- pinned widgets and NO_GROW classes keep the size they ask for.
-local DEFAULT_SIZE = { w = 0.5, h = 0.6 } -- fraction of the usable screen
 -- Lua patterns, matched against the lower-cased window class
-local NO_GROW = { "^hyprland%-run$", "pinentry", "polkit", "^xdg%-desktop%-portal", "qalculate" }
+local GROWs = { ghostty = { w = 0.8, h = 0.9 }, nautilus = { w = 0.8, h = 0.9 }, claude = { w = 0.7, h = 0.8 } }
 
 hl.window_rule({ name = "tag-dialogs", match = { modal = true }, tag = "+dialog" })
 
@@ -157,18 +152,17 @@ local function grow_new_window(w)
 	if w.xwayland and (class == "" or (w.title or "") == "") then
 		return
 	end
-	for _, pat in ipairs(NO_GROW) do
-		if class:find(pat) then
-			return
+	for key, size in pairs(GROWs) do
+		if class:find(key) then
+			local area = work_area(w.monitor)
+			local tw, th = math.floor(area.w * size.w), math.floor(area.h * size.h)
+			if w.size.x >= tw or w.size.y >= th then
+				return
+			end
+			hl.dispatch(hl.dsp.window.resize({ window = w, x = tw, y = th, relative = false }))
+			hl.dispatch(hl.dsp.window.center({ window = w }))
 		end
 	end
-	local area = work_area(w.monitor)
-	local tw, th = math.floor(area.w * DEFAULT_SIZE.w), math.floor(area.h * DEFAULT_SIZE.h)
-	if w.size.x >= tw or w.size.y >= th then
-		return
-	end
-	hl.dispatch(hl.dsp.window.resize({ window = w, x = tw, y = th, relative = false }))
-	hl.dispatch(hl.dsp.window.center({ window = w }))
 end
 
 hl.on("window.open", function(w)

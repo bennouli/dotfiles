@@ -86,11 +86,14 @@ if switchMod and mod_keysyms[switchMod] and type(vars.kbWindowCyclePrev) == "str
 	)
 	-- Commit on modifier release. transparent = cannot be shadowed by the Tab
 	-- bind above; ignore_mods = also fires if Shift is still held.
+	-- non_consuming = the modifier key itself still reaches the focused window
+	-- (a consuming release bind also swallows the press, so games could not
+	-- bind bare Alt).
 	for _, side in ipairs({ "_L", "_R" }) do
 		hl.bind(
 			switchMod .. " + " .. mod_keysyms[switchMod] .. side,
 			winswitch("commit"),
-			{ release = true, transparent = true, ignore_mods = true }
+			{ release = true, transparent = true, ignore_mods = true, non_consuming = true }
 		)
 	end
 	-- Debug: drop a "=== MARK ===" line into ~/.cache/hypr-winswitch.log

@@ -17,7 +17,12 @@
 --
 -- To go back to tiling, remove require("user.floating") from hypr-user.lua.
 
-local GAP = 10 -- px around snapped windows (screen edges and between neighbours)
+local GAP = 10 -- px between neighbouring snapped windows
+local EDGE_GAP = 0 -- px between snapped windows and the screen edges / bar
+-- Hyprland draws the border just outside the window, so a window flush with the screen edge
+-- loses it off-screen. Halves and quarters step in by the border width to keep it visible.
+-- true: the SUPER+Up fill does the same.
+local MAX_KEEPS_BORDER = false
 
 ---------------------------
 --- FLOAT EVERY WINDOW ---
@@ -78,10 +83,10 @@ local function work_area(mon)
 	local left, top = r.left or 0, r.top or 0
 	local right, bottom = r.right or 0, r.bottom or 0
 	return {
-		x = mon.x + left + GAP,
-		y = mon.y + top + GAP,
-		w = w - left - right - 2 * GAP,
-		h = h - top - bottom - 2 * GAP,
+		x = mon.x + left + EDGE_GAP,
+		y = mon.y + top + EDGE_GAP,
+		w = w - left - right - 2 * EDGE_GAP,
+		h = h - top - bottom - 2 * EDGE_GAP,
 	}
 end
 
@@ -103,17 +108,27 @@ local function rect_for(name, area)
 	-- Edges shared with a neighbouring preset give up half a gap each, so two
 	-- snapped windows end up exactly GAP apart.
 	local half = GAP / 2
+	-- Edges on the screen edge / bar step in by the border width instead (see MAX_KEEPS_BORDER).
+	local edge = (name ~= "max" or MAX_KEEPS_BORDER) and (tonumber(hl.get_config("general.border_size")) or 0) or 0
 	if p[1] > 0 then
 		x, w = x + half, w - half
+	else
+		x, w = x + edge, w - edge
 	end
 	if p[1] + p[3] < 1 then
 		w = w - half
+	else
+		w = w - edge
 	end
 	if p[2] > 0 then
 		y, h = y + half, h - half
+	else
+		y, h = y + edge, h - edge
 	end
 	if p[2] + p[4] < 1 then
 		h = h - half
+	else
+		h = h - edge
 	end
 	return { x = math.floor(x), y = math.floor(y), w = math.floor(w), h = math.floor(h) }
 end

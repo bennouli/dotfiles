@@ -201,10 +201,19 @@ local function rz_set_anim(on)
     end
 end
 
+-- Hyprland's own border grab. Switched off for a press that must not start it, back on at
+-- release (and again at the next press, in case a release was missed).
+local rz_native_off = false
+local function rz_native(on)
+    if rz_native_off == not on then return end
+    hl.config({ general = { resize_on_border = on } })
+    rz_native_off = not on
+end
+
 local function rz_stop()
     rz_timer:set_enabled(false)
     if rz then rz_set_anim(true) end
-    if rz and rz.src == "border" then hl.config({ general = { resize_on_border = true } }) end
+    rz_native(true)
     rz = nil
 end
 
@@ -239,47 +248,126 @@ for _, key in ipairs(flatten_keybinds({ vars.kbResizeWindow, "SUPER + mouse:273"
     hl.bind(key, rz_stop, release)
 end
 
--- Plain left-drag on a floating window's border: let Hyprland's resize_on_border do the
--- grab/cursor, but pin the unwanted axis. Edge -> one axis, corner -> both.
--- Zone sizes must match general.extend_border_grab_area / border_size (user/general.lua).
-local BORDER_OUT, BORDER_IN, CORNER_LEN = 20, 3, 28
+-- Plain left-drag on the focused floating window's border. Hyprland's resize_on_border supplies
+-- the hover cursor and the grab area; this handler takes the drag over to pin the unwanted axis
+-- (edge -> one axis, corner -> both). It claims a press only where Hyprland shows the resize
+-- cursor: outside the window rect, within border_size + extend_border_grab_area of it. Presses
+-- on the window itself always reach the app (scrollbars and tabs on its edge pixels).
+local CORNER_LEN = 28
+-- The shell keeps a strip this wide on every screen edge to open its drawers
+-- (Caelestia: max(border.thickness, 2); a thicker border is covered by the reserved area).
+local SHELL_EDGE = 2
+-- Full-screen layers that let clicks through while idle. Any other top/overlay layer under the
+-- cursor owns the click: slurp, the area picker, hyprpicker, menus, notifications.
+local CLICK_THROUGH = { ["caelestia-drawers"] = true, ["winswitch"] = true }
 
--- Returns "consume" when the press landed outside the window rect (in the extended grab area):
--- passing that press on would make Hyprland click-focus (and click) whatever lies beside the
--- border, i.e. the focus flash. Presses on the inner BORDER_IN band hit the window itself, so
--- they keep passing through and apps keep their edge pixels (scrollbars, tabs).
+-- A bind runs before Hyprland's own hit test and hl.get_layers() has no input regions, so a
+-- layer above the windows counts as soon as its box holds the cursor. The click-through ones
+-- only count while they take keyboard focus (launcher or session menu open).
+local function rz_layer_at(cx, cy)
+    for _, l in ipairs(hl.get_layers()) do
+        if l.mapped and (l.layer or 0) >= 2
+            and cx >= l.x and cx < l.x + l.w and cy >= l.y and cy < l.y + l.h
+            and (not CLICK_THROUGH[l.namespace] or (l.keyboard_interactivity or 0) ~= 0) then
+            return true
+        end
+    end
+    return false
+end
+
+-- The shell's own frame: the bar's reserved area plus the SHELL_EDGE strip on every screen edge.
+local function rz_on_shell_frame(cx, cy)
+    local m = hl.get_monitor_at_cursor()
+    if not m then return false end
+    -- monitor width/height are physical pixels, everything else is in layout coordinates
+    local w, h = math.floor(m.width / m.scale + 0.5), math.floor(m.height / m.scale + 0.5)
+    if (m.transform or 0) % 2 == 1 then w, h = h, w end
+    local r = type(m.reserved) == "table" and m.reserved or {}
+    local function pad(v) return math.max(v or 0, SHELL_EDGE) end
+    return cx < m.x + pad(r.left) or cx >= m.x + w - pad(r.right)
+        or cy < m.y + pad(r.top) or cy >= m.y + h - pad(r.bottom)
+end
+
+-- Returns "consume" when it claims the press. A claimed press lies outside the window rect, and
+-- passing it on would make Hyprland click-focus (and click) whatever lies beside the border,
+-- i.e. the focus flash. Returning nothing passes the press on.
 local function border_start()
+    -- a missed release must not leave a drag running or the native grab off
+    if rz and rz.src == "border" then rz_stop() end
+    rz_native(true)
+    if hl.get_config("general.resize_on_border") ~= true then return end
+
     local c = hl.get_cursor_pos()
+    local grab = (hl.get_config("general.border_size") or 0) + (hl.get_config("general.extend_border_grab_area") or 0)
     -- only the window that is on top at the cursor may be grabbed; a border hidden behind
     -- another window belongs to that window's body (or its own grab area), not to the one below
-    local win = rz_top_window(c.x, c.y, BORDER_OUT, true)
+    -- (floating only: tiled windows keep the stock border resize)
+    local win = rz_top_window(c.x, c.y, grab, true)
     if not win or (win.fullscreen or 0) ~= 0 then return end
     local x0, y0, x1, y1 = win.at.x, win.at.y, win.at.x + win.size.x, win.at.y + win.size.y
+    local zx = c.x < x0 and -1 or c.x >= x1 and 1 or 0
+    local zy = c.y < y0 and -1 or c.y >= y1 and 1 or 0
+    if zx == 0 and zy == 0 then return end -- on the window itself: a normal click
+
+    -- From here on the press is in win's border grab area.
+    local on_shell = rz_on_shell_frame(c.x, c.y) or rz_layer_at(c.x, c.y)
+    local act = hl.get_active_window()
+    if not act or act.address ~= win.address then
+        -- Only the focused window resizes by its border; Hyprland would resize this one too.
+        local under = not on_shell and rz_top_window(c.x, c.y, 0, false) or nil
+        if on_shell or (under and (not act or under.address ~= act.address)) then
+            -- The shell, a picker or another unfocused window is under the cursor: pass the
+            -- press with Hyprland's grab off, and the click lands there (for a window Hyprland
+            -- re-runs its hit test, because that window is not the focused one).
+            rz_native(false)
+            return
+        end
+        -- Nothing, or only the focused window, is really under the cursor. Hyprland would not
+        -- re-run its hit test then, and pointer focus still sits on `win` from hovering its
+        -- grab area, so a passed press would raise and click `win`. Swallow it instead.
+        return "consume"
+    end
+    -- On the shell's frame or under a picker the press is not ours; Hyprland's own grab skips
+    -- layer surfaces, so staying out is enough.
+    if on_shell then return end
+
     local nl, nr, nt, nb = c.x - x0, x1 - c.x, c.y - y0, y1 - c.y
-    if math.min(nl, nr, nt, nb) > BORDER_IN then return end -- on the window's body
-    local zx = nl <= BORDER_IN and -1 or nr <= BORDER_IN and 1 or 0
-    local zy = nt <= BORDER_IN and -1 or nb <= BORDER_IN and 1 or 0
     if zx ~= 0 and zy == 0 then
         if nt < CORNER_LEN then zy = -1 elseif nb < CORNER_LEN then zy = 1 end
     elseif zy ~= 0 and zx == 0 then
         if nl < CORNER_LEN then zx = -1 elseif nr < CORNER_LEN then zx = 1 end
     end
-    if zx == 0 and zy == 0 then return end
-    -- stop the built-in border resize from also acting on this drag (restored in rz_stop);
-    -- still needed for passed inside-rect presses (native resize also fires in curved corners)
-    hl.config({ general = { resize_on_border = false } })
+    -- stop the built-in border resize from also acting on this drag (restored in rz_stop)
+    rz_native(false)
     rz_begin(win, c, zx ~= 0 and zx or 1, zy ~= 0 and zy or 1, zx ~= 0 and 1 or 0, zy ~= 0 and 1 or 0, "border")
-    if c.x < x0 or c.x >= x1 or c.y < y0 or c.y >= y1 then return "consume" end
+    return "consume"
+end
+
+-- Errors would otherwise vanish inside the pcall below and silently kill border resizing.
+local rz_errors = 0
+local function rz_log(err)
+    rz_errors = rz_errors + 1
+    if rz_errors > 20 then return end
+    local dir = os.getenv("XDG_CACHE_HOME") or ((os.getenv("HOME") or "") .. "/.cache")
+    local f = io.open(dir .. "/hypr-border-resize.log", "a")
+    if f then
+        f:write(os.date("%Y-%m-%d %H:%M:%S "), tostring(err), "\n")
+        f:close()
+    end
 end
 
 -- Consuming bind that passes every press it doesn't claim. Passing is the default on purpose:
 -- if border_start errors, a consuming LMB bind would otherwise swallow every left click.
 hl.bind("mouse:272", function()
     local ok, res = pcall(border_start)
+    if not ok then pcall(rz_log, res) end
     if ok and res == "consume" then return end
     return { pass_event = true }
 end)
-hl.bind("mouse:272", function() if rz and rz.src == "border" then rz_stop() end end, { release = true, non_consuming = true })
+hl.bind("mouse:272", function()
+    if rz and rz.src == "border" then rz_stop() end
+    rz_native(true)
+end, { release = true, non_consuming = true })
 
 -- Window actions (continued)
 create_bind(vars.kbCenterWindow, hl.dsp.window.center())
